@@ -1,0 +1,62 @@
+name: Build APK from ZIP
+
+on:
+  push:
+    paths:
+      - '**.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Find and unzip project
+        run: |
+          ZIP=$(git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -i '\.zip$' | head -n1 || true)
+          if [ -z "$ZIP" ]; then
+            ZIP=$(find . -iname '*.zip' -not -path './.git/*' | head -n1)
+          fi
+          if [ -z "$ZIP" ]; then echo "No zip file found"; exit 1; fi
+          echo "Using zip: $ZIP"
+          mkdir -p /tmp/proj
+          unzip -q -o "$ZIP" -d /tmp/proj
+          S=$(find /tmp/proj \( -name settings.gradle -o -name settings.gradle.kts \) -not -path '*/__MACOSX/*' | head -n1)
+          if [ -z "$S" ]; then echo "settings.gradle(.kts) not found in zip"; exit 1; fi
+          echo "PROJ=$(dirname "$S")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build debug APK
+        run: |
+          cd "$PROJ"
+          gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PodRecorder-APK
+          path: ${{ env.PROJ }}/app/build/outputs/apk/debug/*.apk
+
+      - name: Publish APK in Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(find "$PROJ" -path '*outputs/apk/debug/*.apk' | head -n1)
+          cp "$APK" PodRecorder.apk
+          gh release create "apk-${{ github.run_number }}" PodRecorder.apk \
+            --title "APK build #${{ github.run_number }}" \
+            --notes "Auto-built from uploaded zip"
